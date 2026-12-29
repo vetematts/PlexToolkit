@@ -355,9 +355,10 @@ def run_studio_mode(tmdb, config, pause_fn):
             studio_query = read_line(
                 "\nEnter Studio Name (partial match allowed) (Esc to cancel): "
             )
-            if not studio_query:
+            if not studio_query or not studio_query.strip():
                 return None, None, False, None
 
+            studio_query = studio_query.strip()
             print(f"\nFiltering movies for studio '{studio_query}'...")
             items = [
                 item
@@ -369,39 +370,15 @@ def run_studio_mode(tmdb, config, pause_fn):
             # Ask for Smart Collection
             print(f"\nFound {len(items)} movies matching '{studio_query}'.")
             smart_choice = read_line(
-                f"Create as a {Fore.CYAN}Smart Collection{Fore.RESET} (auto-updates)? (y/n): "
+                "Create a smart collection (y) or static collection (n)? Esc to cancel: "
             )
-            smart_filter = None
-            if smart_choice and smart_choice.lower() == "y":
-                # Try to resolve Studio ID for better compatibility
-                try:
-                    studio_choices = library.listFilterChoices("studio")
-                    clean_query = studio_query.strip().lower()
-                    # Try exact match first
-                    matched = next(
-                        (c for c in studio_choices if c.title.lower() == clean_query),
-                        None,
-                    )
-                    # Try partial match if exact fails
-                    if not matched:
-                        matched = next(
-                            (
-                                c
-                                for c in studio_choices
-                                if clean_query in c.title.lower()
-                            ),
-                            None,
-                        )
-                        if matched:
-                            smart_filter = {"studio": matched.key}
-                            # Update name to the official one
-                            studio_query = matched.title
-                    else:
-                        smart_filter = {"studio": studio_query.strip()}
-                except Exception:
-                    smart_filter = {"studio": studio_query.strip()}
+            choice = (smart_choice or "").strip().lower()
+            if choice not in ("y", "n"):
+                return None, None, False, None
 
-            return studio_query.strip(), items, True, smart_filter
+            # Plex's studio string filter uses the same contains rule as the preview.
+            smart_filter = {"studio": studio_query} if choice == "y" else None
+            return studio_query, items, True, smart_filter
         except Exception as e:
             print(Fore.RED + f"Error searching Plex: {e}")
             pause_fn()

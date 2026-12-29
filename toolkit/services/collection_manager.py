@@ -2,8 +2,6 @@
 CollectionManager class to centralize all collection-related operations.
 """
 
-import requests
-from urllib.parse import urlencode
 from colorama import Fore
 from toolkit import emojis
 from toolkit import constants
@@ -113,125 +111,89 @@ class CollectionManager:
             print(Fore.RED + f"\n{emojis.CROSS} Failed to create collection: {e}")
             return None
 
-    def _create_smart_collection_fallback(self, collection_name, smart_filter):
-        """
-        Fallback method to create smart collection via direct API call.
-        Used when plexapi version doesn't support createSmartCollection.
-
-        Args:
-            collection_name: Name for the new collection
-            smart_filter: Dictionary of filter parameters
-
-        Returns:
-            True on success, False on failure
-        """
-        server = self.library._server
-        section_id = self.library.key
-
-        # Prepare filter params (ensure type=1 for movies)
-        filter_params = {"type": constants.PLEX_MEDIA_TYPE_MOVIE}
-        filter_params.update(smart_filter)
-
-        # Construct the internal URI for the filter
-        path = f"/library/sections/{section_id}/all"
-        query = urlencode(filter_params)
-        uri_path = f"{path}?{query}"
-
-        # Full server:// URI
-        server_uri = (
-            f"server://{server.machineIdentifier}/com.plexapp.plugins.library{uri_path}"
-        )
-
-        # Create collection params
-        create_params = {
-            "title": collection_name,
-            "smart": 1,
-            "sectionId": section_id,
-            "type": constants.PLEX_MEDIA_TYPE_MOVIE,
-            "uri": server_uri,
-        }
-
-        url = server.url("/library/collections")
-        res = requests.post(url, headers=server._headers(), params=create_params)
-
-        if res.status_code >= 400:
-            raise Exception(f"HTTP {res.status_code}: {res.text}")
-
-        print(
-            f"\n{emojis.CHECK} Smart Collection '{collection_name}' created successfully (Fallback)!"
-        )
-        return True
-
     def create_smart_collection(self, collection_name, smart_filter):
-        """
-        Create a smart collection with filter criteria.
+        """Confirm a movie studio rule and create or update without deleting anything."""
+        if self.library.TYPE != "movie":
+            print("Select a movie library to create a smart movie collection.")
+            return False
+        if not isinstance(smart_filter, dict) or set(smart_filter) != {"studio"}:
+            print("Smart collections currently support a single studio rule.")
+            return False
+        name = collection_name.strip()
+        studio = smart_filter["studio"]
+        if not name or not isinstance(studio, str) or not studio.strip():
+            print("Enter a collection name and studio.")
+            return False
 
-        Args:
-            collection_name: Name for the new collection
-            smart_filter: Dictionary of filter parameters (e.g., {"studio": "A24"})
-
-        Returns:
-            True on success, False on failure
-        """
-        print(f"\n{emojis.INFO} Creating Smart Collection with filter: {smart_filter}")
-
-        # Check if it exists
-        existing = self.find_collection(collection_name)
-        if existing:
-            print(
-                Fore.YELLOW
-                + f"\n{emojis.INFO} Collection '{collection_name}' already exists."
-                + Fore.RESET
+        # Plex title searches include partial matches. Only one exact name is safe.
+        try:
+            results = self.library.search(
+                title=name, libtype=constants.PLEX_LIBTYPE_COLLECTION
             )
-            is_smart = self.is_smart_collection(existing)
-            type_label = "Smart" if is_smart else "Static"
-            print(
-                Fore.LIGHTBLACK_EX
-                + f"The existing collection is {type_label}. You cannot append a Smart rule to it."
-                + Fore.RESET
-            )
-
-            confirm = read_line("Overwrite existing collection? (y/n): ")
-            if confirm and confirm.lower() == "y":
-                print(Fore.YELLOW + f"Deleting '{collection_name}'..." + Fore.RESET)
-                existing.delete()
-            else:
-                print("Canceled.")
+            matches = [
+                item for item in results if item.title.casefold() == name.casefold()
+            ]
+            if len(matches) > 1:
+                print(
+                    f"Multiple collections named '{name}'. Resolve the duplicates in Plex."
+                )
                 return False
+
+            target = matches[0] if matches else None
+            options = {}
+            if target is not None:
+                if not self.is_smart_collection(target):
+                    print(
+                        f"'{target.title}' is a static collection. Choose another name."
+                    )
+                    return False
+
+                current = target.filters()
+                if current.get("libtype", "movie") != "movie":
+                    print(
+                        f"'{target.title}' uses a different media type. Choose another name."
+                    )
+                    return False
+                # updateFilters replaces the whole query, including its sort and limit.
+                options = {
+                    key: current[key] for key in ("sort", "limit") if key in current
+                }
+        except Exception as exc:
+            print(
+                Fore.RED
+                + f"Failed to check smart collection '{name}' ({type(exc).__name__})."
+            )
+            return False
+
+        studio = studio.strip()
+        if target is None:
+            action = f"Create smart collection '{name}'"
+        else:
+            action = f"Replace all filters on smart collection '{target.title}'"
+        answer = read_line(f"{action} with studio containing '{studio}'? (y/N): ")
+        if not answer or answer.strip().lower() != "y":
+            print("Cancelled.")
+            return False
 
         try:
-            self.library.createSmartCollection(collection_name, **smart_filter)
-            print(
-                f"\n{emojis.CHECK} Smart Collection '{collection_name}' created successfully!"
-            )
-            return True
-        except AttributeError as e:
-            if "createSmartCollection" in str(e):
-                print(
-                    Fore.YELLOW
-                    + f"\n{emojis.INFO} 'plexapi' is outdated. Attempting fallback method..."
-                    + Fore.RESET
+            if target is None:
+                self.library.createCollection(
+                    name, smart=True, libtype="movie", filters={"studio": studio}
                 )
-                try:
-                    self._create_smart_collection_fallback(
-                        collection_name, smart_filter
-                    )
-                    return True
-                except Exception as fallback_error:
-                    print(
-                        Fore.RED + f"\n{emojis.CROSS} Fallback failed: {fallback_error}"
-                    )
-                    print(Fore.RED + "Please run: pip install --upgrade plexapi")
-                    return False
+                print(f"Created smart collection '{name}'.")
             else:
-                print(
-                    Fore.RED
-                    + f"\n{emojis.CROSS} Failed to create Smart Collection: {e}"
+                target.updateFilters(
+                    libtype="movie", filters={"studio": studio}, **options
                 )
-                return False
-        except Exception as e:
-            print(Fore.RED + f"\n{emojis.CROSS} Failed to create Smart Collection: {e}")
+                print(f"Updated smart collection '{target.title}'.")
+        except Exception as exc:
+            print(
+                Fore.RED
+                + f"Failed to save smart collection '{name}' ({type(exc).__name__})."
+            )
+            print("Check the collection in Plex before trying again.")
             return False
+        return True
 
     def append_items(self, collection_name, items):
         """
@@ -330,7 +292,7 @@ class CollectionManager:
         """
         existing_collection = self.find_collection(collection_name)
 
-        if not existing_collection:
+        if existing_collection is None:
             return "proceed"
 
         is_smart = self.is_smart_collection(existing_collection)
@@ -342,19 +304,13 @@ class CollectionManager:
         )
 
         if is_smart:
-            print(
-                Fore.LIGHTBLACK_EX
-                + "You cannot append items to a Smart Collection. You can only overwrite it with a new static collection."
-                + Fore.RESET
-            )
-            choice = read_menu_choice(
-                "Do you want to (O)verwrite, or (C)ancel? ", set("oOcC")
-            )
-        else:
-            choice = read_menu_choice(
-                "Do you want to (A)ppend, (O)verwrite, or (C)ancel? ",
-                set("aAoOcC"),
-            )
+            print("Choose another name to keep this smart collection intact.")
+            pause_fn()
+            return "cancel"
+
+        choice = read_menu_choice(
+            "Do you want to (A)ppend, (O)verwrite, or (C)ancel? ", set("aAoOcC")
+        )
 
         if choice in ("c", "C", "ESC"):
             print("Canceled.")

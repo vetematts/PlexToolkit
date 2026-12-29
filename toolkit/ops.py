@@ -1,10 +1,9 @@
 import difflib
-import requests
-from urllib.parse import urlencode
 from colorama import Fore
 from toolkit import emojis
 from toolkit import constants
 from toolkit.progress import ProgressBar
+from toolkit.services.collection_manager import CollectionManager
 from toolkit.services.plex_manager import get_plex_manager
 from toolkit.utils import (
     extract_title_and_year,
@@ -108,112 +107,6 @@ def pick_plex_match(raw_title: str, results):
     return good_matches[idx - 1]
 
 
-def _create_smart_collection_fallback(library, collection_name, smart_filter):
-    """Fallback to create a smart collection via direct API call for older plexapi versions."""
-    server = library._server
-    section_id = library.key
-
-    # Prepare filter params (ensure type=1 for movies)
-    filter_params = {"type": constants.PLEX_MEDIA_TYPE_MOVIE}
-    filter_params.update(smart_filter)
-
-    # Construct the internal URI for the filter
-    path = f"/library/sections/{section_id}/all"
-    query = urlencode(filter_params)
-    uri_path = f"{path}?{query}"
-
-    # Full server:// URI
-    server_uri = (
-        f"server://{server.machineIdentifier}/com.plexapp.plugins.library{uri_path}"
-    )
-
-    # Create collection params
-    create_params = {
-        "title": collection_name,
-        "smart": 1,
-        "sectionId": section_id,
-        "type": constants.PLEX_MEDIA_TYPE_MOVIE,
-        "uri": server_uri,
-    }
-
-    url = server.url("/library/collections")
-    res = requests.post(url, headers=server._headers(), params=create_params)
-
-    if res.status_code >= 400:
-        raise Exception(f"HTTP {res.status_code}: {res.text}")
-
-    print(
-        f"\n{emojis.CHECK} Smart Collection '{collection_name}' created successfully (Fallback)!"
-    )
-
-
-def _process_smart_collection(library, collection_name, smart_filter, pause_fn):
-    """Handles the creation logic for a smart collection."""
-    print(f"\n{emojis.INFO} Creating Smart Collection with filter: {smart_filter}")
-
-    # Check if it exists
-    existing = library.search(
-        title=collection_name, libtype=constants.PLEX_LIBTYPE_COLLECTION
-    )
-    if existing:
-        print(
-            Fore.YELLOW
-            + f"\n{emojis.INFO} Collection '{collection_name}' already exists."
-            + Fore.RESET
-        )
-        is_smart = getattr(existing[0], constants.COLLECTION_ATTR_SMART, False)
-        type_label = "Smart" if is_smart else "Static"
-        print(
-            Fore.LIGHTBLACK_EX
-            + f"The existing collection is {type_label}. You cannot append a Smart rule to it."
-            + Fore.RESET
-        )
-
-        confirm = read_line("Overwrite existing collection? (y/n): ")
-        if confirm and confirm.lower() == "y":
-            print(Fore.YELLOW + f"Deleting '{collection_name}'..." + Fore.RESET)
-            existing[0].delete()
-        else:
-            print("Canceled.")
-            return
-
-    try:
-        library.createSmartCollection(collection_name, **smart_filter)
-        print(
-            f"\n{emojis.CHECK} Smart Collection '{collection_name}' created successfully!"
-        )
-    except AttributeError as e:
-        if "createSmartCollection" in str(e):
-            print(
-                Fore.YELLOW
-                + f"\n{emojis.INFO} 'plexapi' is outdated. Attempting fallback method..."
-                + Fore.RESET
-            )
-            try:
-                _create_smart_collection_fallback(
-                    library, collection_name, smart_filter
-                )
-            except Exception as fallback_error:
-                print(Fore.RED + f"\n{emojis.CROSS} Fallback failed: {fallback_error}")
-                print(Fore.RED + "Please run: pip install --upgrade plexapi")
-                fallback = read_line(
-                    Fore.YELLOW
-                    + "\nCreate a standard (static) collection instead? (y/n): "
-                    + Fore.RESET
-                )
-                if not fallback or fallback.lower() != "y":
-                    return
-                # Let the main function proceed to static creation
-                print(f"\n{emojis.INFO} Proceeding with static collection...")
-                return False  # Indicates smart creation failed, static is fallback
-        else:
-            print(Fore.RED + f"\n{emojis.CROSS} Failed to create Smart Collection: {e}")
-    except Exception as e:
-        print(Fore.RED + f"\n{emojis.CROSS} Failed to create Smart Collection: {e}")
-
-    return True  # Indicates smart collection was handled (created or failed with no fallback)
-
-
 def _handle_existing_collection(library, collection_name, found_movies, pause_fn):
     """
     Checks if a collection exists and handles user interaction (Append/Overwrite).
@@ -229,7 +122,7 @@ def _handle_existing_collection(library, collection_name, found_movies, pause_fn
         None,
     )
 
-    if not existing_collection:
+    if existing_collection is None:
         return "proceed"
 
     is_smart = getattr(existing_collection, constants.COLLECTION_ATTR_SMART, False)
@@ -241,18 +134,13 @@ def _handle_existing_collection(library, collection_name, found_movies, pause_fn
     )
 
     if is_smart:
-        print(
-            Fore.LIGHTBLACK_EX
-            + "You cannot append items to a Smart Collection. You can only overwrite it with a new static collection."
-            + Fore.RESET
-        )
-        choice = read_menu_choice(
-            "Do you want to (O)verwrite, or (C)ancel? ", set("oOcC")
-        )
-    else:
-        choice = read_menu_choice(
-            "Do you want to (A)ppend, (O)verwrite, or (C)ancel? ", set("aAoOcC")
-        )
+        print("Choose another name to keep this smart collection intact.")
+        pause_fn()
+        return "stop"
+
+    choice = read_menu_choice(
+        "Do you want to (A)ppend, (O)verwrite, or (C)ancel? ", set("aAoOcC")
+    )
 
     if choice in ("c", "C", "ESC"):
         print("Canceled.")
@@ -377,15 +265,12 @@ def process_and_create_collection(
         pause_fn()
         return
 
-    # --- Smart Collection Logic ---
-    if smart_filter:
-        was_handled = _process_smart_collection(
-            library, collection_name, smart_filter, pause_fn
+    if smart_filter is not None:
+        CollectionManager(library).create_smart_collection(
+            collection_name, smart_filter
         )
-        if was_handled:
-            pause_fn()
-            return
-        # If not handled, it means user wants to fallback to a static collection
+        pause_fn()
+        return
 
     # --- Static Collection Logic ---
     found_movies, not_found = [], []
