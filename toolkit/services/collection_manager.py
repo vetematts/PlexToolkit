@@ -5,6 +5,7 @@ CollectionManager class to centralize all collection-related operations.
 from colorama import Fore
 from toolkit import emojis
 from toolkit import constants
+from toolkit.services.static_collection import replace_members
 from toolkit.utils import read_line, read_menu_choice, pause
 
 
@@ -29,18 +30,21 @@ class CollectionManager:
 
         Returns:
             Collection object if found, None otherwise
+
+        Raises:
+            ValueError if more than one collection has this name.
         """
         existing_collections = self.library.search(
             title=collection_name, libtype=constants.PLEX_LIBTYPE_COLLECTION
         )
-        return next(
-            (
-                c
-                for c in existing_collections
-                if c.title.lower() == collection_name.lower()
-            ),
-            None,
-        )
+        matches = [
+            item
+            for item in existing_collections
+            if item.title.casefold() == collection_name.casefold()
+        ]
+        if len(matches) > 1:
+            raise ValueError("Multiple exact collection matches")
+        return matches[0] if matches else None
 
     def collection_exists(self, collection_name):
         """
@@ -196,20 +200,15 @@ class CollectionManager:
         return True
 
     def append_items(self, collection_name, items):
-        """
-        Append items to an existing collection.
-
-        Args:
-            collection_name: Name of the collection
-            items: List of Plex media items to add
-
-        Returns:
-            Tuple of (added_count, skipped_count) or None if collection doesn't exist
-        """
+        """Append by name, returning the added and skipped counts when successful."""
         collection = self.find_collection(collection_name)
-        if not collection:
+        if collection is None:
             return None
+        return self._append_items(collection, items)
 
+    def _append_items(self, collection, items):
+        """Append to the specific collection selected in the menu."""
+        collection_name = collection.title
         if self.is_smart_collection(collection):
             print(
                 Fore.RED
@@ -275,60 +274,34 @@ class CollectionManager:
             return False
 
     def handle_existing_collection(self, collection_name, items, pause_fn=pause):
-        """
-        Handle interaction when a collection already exists.
-        Prompts user for Append/Overwrite/Cancel.
-
-        Args:
-            collection_name: Name of the collection
-            items: List of items to potentially add
-            pause_fn: Function to call for pausing (default: pause from utils)
-
-        Returns:
-            'append' - Items were appended
-            'overwrite' - Collection should be overwritten (caller should delete and recreate)
-            'cancel' - User cancelled
-            'proceed' - Collection doesn't exist, proceed with creation
-        """
-        existing_collection = self.find_collection(collection_name)
-
-        if existing_collection is None:
-            return "proceed"
-
-        is_smart = self.is_smart_collection(existing_collection)
-        type_label = "Smart" if is_smart else "Static"
-        print(
-            Fore.YELLOW
-            + f"\n{emojis.INFO} Collection '{existing_collection.title}' already exists (Type: {type_label})."
-            + Fore.RESET
-        )
-
-        if is_smart:
-            print("Choose another name to keep this smart collection intact.")
+        """Only return 'proceed' when a new collection needs to be created."""
+        try:
+            collection = self.find_collection(collection_name)
+        except Exception:
+            print(f"Could not identify a unique collection named '{collection_name}'.")
             pause_fn()
             return "cancel"
 
+        if collection is None:
+            return "proceed"
+
+        if self.is_smart_collection(collection):
+            print(f"'{collection.title}' is a smart collection. Choose another name.")
+            pause_fn()
+            return "cancel"
+
+        print(f"Static collection '{collection.title}' already exists.")
         choice = read_menu_choice(
             "Do you want to (A)ppend, (O)verwrite, or (C)ancel? ", set("aAoOcC")
         )
-
-        if choice in ("c", "C", "ESC"):
-            print("Canceled.")
-            pause_fn()
-            return "cancel"
-
+        result = "cancel"
         if choice in ("a", "A"):
-            result = self.append_items(collection_name, items)
-            pause_fn()
-            return "append" if result else "cancel"
-
-        if choice in ("o", "O"):
-            print(
-                Fore.YELLOW
-                + f"\n{emojis.INFO} Deleting existing collection '{existing_collection.title}'..."
-                + Fore.RESET
-            )
-            self.delete_collection(collection_name)
-            return "overwrite"
-
-        return "cancel"
+            if self._append_items(collection, items):
+                result = "append"
+        elif choice in ("o", "O"):
+            if replace_members(collection, items):
+                result = "updated"
+        else:
+            print("Cancelled.")
+        pause_fn()
+        return result

@@ -11,7 +11,6 @@ from toolkit.utils import (
     read_index_or_skip,
     print_grid,
     read_line,
-    read_menu_choice,
     UserAbort,
 )
 
@@ -105,106 +104,6 @@ def pick_plex_match(raw_title: str, results):
     if idx is None:
         return None
     return good_matches[idx - 1]
-
-
-def _handle_existing_collection(library, collection_name, found_movies, pause_fn):
-    """
-    Checks if a collection exists and handles user interaction (Append/Overwrite).
-    Returns 'proceed' if the caller should confirm creating a new collection.
-    Returns 'overwrite' if replacement was confirmed and the old collection deleted.
-    Returns 'stop' if the action is complete (appended) or cancelled.
-    """
-    existing_collections = library.search(
-        title=collection_name, libtype=constants.PLEX_LIBTYPE_COLLECTION
-    )
-    existing_collection = next(
-        (c for c in existing_collections if c.title.lower() == collection_name.lower()),
-        None,
-    )
-
-    if existing_collection is None:
-        return "proceed"
-
-    is_smart = getattr(existing_collection, constants.COLLECTION_ATTR_SMART, False)
-    type_label = "Smart" if is_smart else "Static"
-    print(
-        Fore.YELLOW
-        + f"\n{emojis.INFO} Collection '{existing_collection.title}' already exists (Type: {type_label})."
-        + Fore.RESET
-    )
-
-    if is_smart:
-        print("Choose another name to keep this smart collection intact.")
-        pause_fn()
-        return "stop"
-
-    choice = read_menu_choice(
-        "Do you want to (A)ppend, (O)verwrite, or (C)ancel? ", set("aAoOcC")
-    )
-
-    if choice in ("c", "C", "ESC"):
-        print("Canceled.")
-        pause_fn()
-        return "stop"
-
-    if choice in ("a", "A"):
-        try:
-            current_items = existing_collection.items()
-            current_keys = {str(x.ratingKey) for x in current_items}
-
-            to_add = []
-            skipped = 0
-            for movie in found_movies:
-                if str(movie.ratingKey) not in current_keys:
-                    to_add.append(movie)
-                else:
-                    skipped += 1
-
-            if to_add:
-                existing_collection.addItems(to_add)
-                print(
-                    f"\n{emojis.CHECK} Added {len(to_add)} new movies to '{existing_collection.title}'."
-                )
-            else:
-                print(
-                    f"\n{emojis.CHECK} No new movies to add. All items were already in '{existing_collection.title}'."
-                )
-
-            if skipped > 0:
-                print(
-                    Fore.LIGHTBLACK_EX
-                    + f"{skipped} movies were already in the collection."
-                    + Fore.RESET
-                )
-        except Exception as e:
-            print(Fore.RED + f"\n{emojis.CROSS} Failed to append items: {e}")
-
-        pause_fn()
-        return "stop"
-
-    if choice in ("o", "O"):
-        confirm = read_line(
-            f"Overwrite '{existing_collection.title}' with these movies? (y/n): "
-        )
-        if not confirm or confirm.strip().lower() != "y":
-            print("Cancelled.")
-            pause_fn()
-            return "stop"
-
-        print(
-            Fore.YELLOW
-            + f"\n{emojis.INFO} Deleting existing collection '{existing_collection.title}'..."
-            + Fore.RESET
-        )
-        try:
-            existing_collection.delete()
-        except Exception as e:
-            print(Fore.RED + f"\n{emojis.CROSS} Failed to delete collection: {e}")
-            pause_fn()
-            return "stop"
-        return "overwrite"
-
-    return "stop"
 
 
 def _match_movies_in_plex(library, items):
@@ -301,19 +200,16 @@ def process_and_create_collection(
         pause_fn()
         return
 
-    # Handle existing collections (Append/Overwrite/Cancel)
-    action = _handle_existing_collection(
-        library, collection_name, found_movies, pause_fn
-    )
-    if action == "stop":
+    manager = CollectionManager(library)
+    action = manager.handle_existing_collection(collection_name, found_movies, pause_fn)
+    if action != "proceed":
         return
-    elif action == "proceed":
-        # New collections need confirmation; overwrites were already confirmed.
-        confirm = read_line("Proceed to create collection with these movies? (y/n): ")
-        if not confirm or confirm.strip().lower() != "y":
-            print(Fore.RED + f"\n{emojis.CROSS} Aborted.")
-            pause_fn()
-            return
+
+    confirm = read_line("Proceed to create collection with these movies? (y/n): ")
+    if not confirm or confirm.strip().lower() != "y":
+        print(Fore.RED + f"\n{emojis.CROSS} Aborted.")
+        pause_fn()
+        return
 
     try:
         library.createCollection(collection_name, items=found_movies)
