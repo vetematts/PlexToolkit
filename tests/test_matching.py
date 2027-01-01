@@ -60,7 +60,7 @@ def test_user_can_select_a_remake(choose_match):
 def test_user_can_skip_a_sequel(choose_match):
     choose_match.return_value = None
 
-    assert ops.pick_plex_match("Alien", [movie("Alien 3", 1992)]) is None
+    assert ops.pick_plex_match("Alien", [movie("Alien 3", 1992)]) is ops.SKIPPED
     choose_match.assert_called_once()
 
 

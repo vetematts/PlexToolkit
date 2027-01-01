@@ -2,6 +2,7 @@ from collections import Counter
 from colorama import Fore
 from toolkit import emojis
 from toolkit import constants
+from toolkit.film_identity import Film, FilmIndex
 from toolkit.menu_builder import MenuBuilder
 from toolkit.progress import ProgressBar
 from toolkit.services import scraper
@@ -414,33 +415,51 @@ def run_missing_movies_tool(tmdb, config, pause_fn):
     if not expected_titles:
         return
 
-    # 2. Get Current Titles from Plex
     print(f"\n{emojis.INFO} Scanning Plex library (this may take a moment)...")
-    pm = get_plex_manager(
-        config.get(constants.CONFIG_PLEX_TOKEN), config.get(constants.CONFIG_PLEX_URL)
-    )
-    library = pm.get_movie_library(
-        config.get(constants.CONFIG_PLEX_LIBRARY, constants.DEFAULT_LIBRARY_NAME)
-    )
-    if not library:
+    try:
+        pm = get_plex_manager(
+            config.get(constants.CONFIG_PLEX_TOKEN),
+            config.get(constants.CONFIG_PLEX_URL),
+        )
+        library = pm.get_movie_library(
+            config.get(constants.CONFIG_PLEX_LIBRARY, constants.DEFAULT_LIBRARY_NAME)
+        )
+        if not library:
+            pause_fn()
+            return
+        index = FilmIndex.from_library(library)
+        groups = {
+            "owned": [],
+            "missing": [],
+            "review": [],
+            "upcoming": [],
+            "undated": [],
+        }
+        for entry in expected_titles:
+            film = Film.parse(entry)
+            status, _ = index.resolve(film)
+            groups[status].append(film)
+    except Exception:
+        print(
+            Fore.RED
+            + "Could not complete the Plex scan. Check the movie library and retry."
+        )
         pause_fn()
         return
 
-    # Create a set of normalized Plex titles for fast lookup
-    plex_titles = {m.title.lower().strip() for m in library.all()}
-
-    # 3. Compare
-    missing = [t for t in expected_titles if t.lower().strip() not in plex_titles]
-
-    print(f"\n{emojis.CHECK} Scan complete for '{franchise_name}'.")
-    if not missing:
-        print(Fore.GREEN + "\nGreat news! You have all the movies in this franchise.")
-    else:
-        print(Fore.YELLOW + f"\nYou are missing {len(missing)} movies:\n")
-        for title in missing:
-            print(f" - {title}")
-
-    print()
+    print(
+        f"\n{franchise_name} — {len(groups['owned'])} of {len(expected_titles)} in Plex"
+    )
+    for key, label in (
+        ("missing", "Missing from Plex"),
+        ("review", "Needs review"),
+        ("upcoming", "Not yet released"),
+        ("undated", "Release date unknown"),
+    ):
+        if groups[key]:
+            print(f"\n{label} ({len(groups[key])})")
+            for film in groups[key]:
+                print(f" - {film}")
     pause_fn()
 
 

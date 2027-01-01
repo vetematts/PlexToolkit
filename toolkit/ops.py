@@ -1,12 +1,13 @@
 import difflib
+from dataclasses import dataclass, field
 from colorama import Fore
 from toolkit import emojis
 from toolkit import constants
+from toolkit.film_identity import Film, FilmIndex
 from toolkit.progress import ProgressBar
 from toolkit.services.collection_manager import CollectionManager
 from toolkit.services.plex_manager import get_plex_manager
 from toolkit.utils import (
-    extract_title_and_year,
     normalize_title,
     read_index_or_skip,
     print_grid,
@@ -22,14 +23,26 @@ def format_plex_item(item) -> str:
     return f"{title} ({year})" if year else title
 
 
-def pick_plex_match(raw_title: str, results):
-    """Automatically select unique exact matches and ask about uncertain ones."""
+SKIPPED = object()
+
+
+def pick_plex_match(raw_title, results):
+    """Return a Plex movie, SKIPPED for an explicit skip, or None for no match."""
     if not results:
         return None
 
-    # Parse the search term
-    search_title, search_year = extract_title_and_year(raw_title)
-    search_norm = normalize_title(search_title)
+    film = Film.parse(raw_title)
+    if isinstance(results, FilmIndex) or film.tmdb_id is not None:
+        index = results if isinstance(results, FilmIndex) else FilmIndex(results)
+        status, editions = index.resolve(film)
+        if not editions:
+            return None
+        if status == "owned" and len(editions) == 1:
+            return editions[0]
+        return _review_match(film, editions)
+
+    search_year = film.year
+    search_norm = normalize_title(film.title)
     if not search_norm:
         return None
 
@@ -94,53 +107,80 @@ def pick_plex_match(raw_title: str, results):
     if len(exact_matches) == 1:
         return exact_matches[0]
 
+    return _review_match(film, good_matches)
+
+
+def _review_match(raw_title, good_matches):
     print(f"\nReview Plex matches for '{raw_title}':")
     for i, item in enumerate(good_matches, 1):
-        print(f"{i}. {format_plex_item(item)}")
+        key = getattr(item, "ratingKey", None)
+        detail = f" · Plex ID {key}" if key is not None else ""
+        print(f"{i}. {format_plex_item(item)}{detail}")
 
     idx = read_index_or_skip(
         len(good_matches),
         "Type a number or S to skip, then press Enter. Esc cancels the whole run: ",
     )
     if idx is None:
-        return None
+        return SKIPPED
     return good_matches[idx - 1]
 
 
-def _match_movies_in_plex(library, items):
-    """Finds Plex items corresponding to a list of titles."""
-    found_movies = []
-    not_found = []
-    seen_rating_keys = set()
+@dataclass
+class MatchReport:
+    found: list = field(default_factory=list)
+    missing: list = field(default_factory=list)
+    skipped: list = field(default_factory=list)
+    upcoming: list = field(default_factory=list)
+    undated: list = field(default_factory=list)
+    failed: list = field(default_factory=list)
 
-    total = len(items)
-    print(f"\n{emojis.INFO} Searching Plex for {total} items...")
+
+def _match_movies_in_plex(library, items):
+    """Resolve source films, retaining the reason each unmatched entry was omitted."""
+    report = MatchReport()
+    absent = {
+        "missing": report.missing,
+        "upcoming": report.upcoming,
+        "undated": report.undated,
+    }
+    seen_rating_keys = set()
+    films = [Film.parse(item) for item in items]
+    index = None
+    if any(film.tmdb_id is not None for film in films):
+        print("Checking Plex movie identifiers...")
+        try:
+            index = FilmIndex.from_library(library)
+        except Exception:
+            print("Could not read the Plex movie library. No collection changes made.")
+            return None
 
     with ProgressBar(
-        total,
+        len(films),
         prefix=f"{emojis.INFO} Matching movies",
         suffix="items processed",
     ) as progress:
-        for raw in items:
-            title, _ = extract_title_and_year(raw)
-            progress.update(custom_message=f"Searching: {title[:35]}")
+        for film in films:
+            progress.update(custom_message=f"Searching: {film.title[:35]}")
             try:
-                results = library.search(title)
-                chosen = pick_plex_match(raw, results)
-                if chosen is None:
-                    not_found.append(raw)
-                    continue
-                rating_key = str(getattr(chosen, "ratingKey", ""))
-                if rating_key and rating_key not in seen_rating_keys:
-                    seen_rating_keys.add(rating_key)
-                    found_movies.append(chosen)
+                results = index if index is not None else library.search(film.title)
+                chosen = pick_plex_match(film, results)
+                if chosen is SKIPPED:
+                    report.skipped.append(film)
+                elif chosen is None:
+                    absent[film.absence_status].append(film)
+                else:
+                    key = str(chosen.ratingKey or "").strip()
+                    if not key:
+                        report.failed.append(film)
+                    elif key not in seen_rating_keys:
+                        seen_rating_keys.add(key)
+                        report.found.append(chosen)
             except UserAbort:
                 raise
-            except Exception as e:
-                print(f"\nError searching for '{raw}': {e}")
-                not_found.append(raw)
-
-    return found_movies, not_found
+            except Exception:
+                report.failed.append(film)
+    return report
 
 
 def process_and_create_collection(
@@ -175,26 +215,36 @@ def process_and_create_collection(
         return
 
     # --- Static Collection Logic ---
-    found_movies, not_found = [], []
-
     if is_pre_matched:
-        found_movies = items
+        report = MatchReport(found=items)
     else:
         try:
-            found_movies, not_found = _match_movies_in_plex(library, items)
+            report = _match_movies_in_plex(library, items)
         except (UserAbort, KeyboardInterrupt):
             print("Cancelled. No collection changes made.")
             return
+        if report is None:
+            pause_fn()
+            return
 
-    print(f"\nFound {len(found_movies)} movies in Plex.")
+    found_movies = report.found
+    noun = "movie" if len(found_movies) == 1 else "movies"
+    print(f"\nFound {len(found_movies)} {noun} in Plex.")
+    for label, entries in (
+        ("Missing from Plex", report.missing),
+        ("Skipped", report.skipped),
+        ("Not yet released", report.upcoming),
+        ("Release date unknown", report.undated),
+        ("Could not check", report.failed),
+    ):
+        if entries:
+            print(Fore.YELLOW + f"\n{label} ({len(entries)})" + Fore.RESET)
+            print_grid(entries, columns=2, padding=35)
 
-    if not_found:
-        print(
-            Fore.YELLOW
-            + f"\n{emojis.INFO} Unmatched or skipped ({len(not_found)}):"
-            + Fore.RESET
-        )
-        print_grid(not_found, columns=2, padding=35)
+    if report.failed:
+        print("Matching was incomplete. No collection changes made. Try again.")
+        pause_fn()
+        return
 
     if not found_movies:
         print(f"{emojis.CROSS} No valid matches found.")

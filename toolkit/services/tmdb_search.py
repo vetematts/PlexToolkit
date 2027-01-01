@@ -1,5 +1,6 @@
 from tmdbv3api import TMDb, Search, Collection
 import requests
+from toolkit.film_identity import Film
 from toolkit.progress import ProgressBar
 
 
@@ -28,16 +29,11 @@ class TMDbSearch:
     def get_movies_from_collection(self, collection_id):
         collection = Collection()
         result = collection.details(collection_id)
-        movies = []
-        for movie in result.get("parts", []):
-            title = movie.get("title")
-            date = movie.get("release_date")
-            if title:
-                if date and len(date) >= 4:
-                    movies.append(f"{title} ({date[:4]})")
-                else:
-                    movies.append(title)
-        return movies
+        return [
+            Film.from_tmdb(movie)
+            for movie in result.get("parts", [])
+            if movie.get("title")
+        ]
 
     def discover_movies(self, company_id=None, keyword_id=None):
         """
@@ -58,7 +54,7 @@ class TMDbSearch:
         if keyword_id:
             queries.append({"with_keywords": keyword_id})
 
-        all_titles = set()
+        movies = {}
         total_pages = 0
 
         # First pass: determine total pages for progress bar
@@ -117,18 +113,14 @@ class TMDbSearch:
                         snippet = resp.text[:200]
                     raise RuntimeError(f"TMDb error {resp.status_code}: {snippet}")
                 data = resp.json()
-                for m in data.get("results", []):
-                    title = m.get("title")
-                    date = m.get("release_date")
-                    if title:
-                        if date and len(date) >= 4:
-                            all_titles.add(f"{title} ({date[:4]})")
-                        else:
-                            all_titles.add(title)
+                for entry in data.get("results", []):
+                    if entry.get("title"):
+                        movie = Film.from_tmdb(entry)
+                        movies.setdefault(movie.tmdb_id or movie, movie)
                 if data.get("page", 1) >= data.get("total_pages", 1):
                     break
                 current_params["page"] += 1
 
         if progress:
-            progress.finish(f"Found {len(all_titles)} unique movies.")
-        return sorted(list(all_titles))
+            progress.finish(f"Found {len(movies)} unique movies.")
+        return sorted(movies.values(), key=str)

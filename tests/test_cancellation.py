@@ -75,7 +75,9 @@ def test_skip_only_omits_the_reviewed_movie(keyboard, matching, keys, capsys):
     matching.library.createCollection.assert_called_once_with(
         "Sci-fi", items=[matching.first, matching.last]
     )
-    assert "Unmatched or skipped (1)" in capsys.readouterr().out
+    output = capsys.readouterr().out
+    assert "Skipped (1)" in output
+    assert "Missing from Plex" not in output
 
 
 @pytest.mark.parametrize("method", ["2", "4"], ids=["online", "built-in"])
