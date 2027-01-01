@@ -148,13 +148,13 @@ def normalize_title(title):
 
 
 def read_index_or_skip(max_index, prompt):
-    # Returns integer index (1-based) or None if skipped/cancelled
+    """Return a 1-based index, None for Skip, or raise UserAbort to stop the run."""
     while True:
         val = read_line(prompt)
-        if val is None:
-            return None
+        if val is None or is_escape(val):
+            raise UserAbort()
         val = val.strip()
-        if is_escape(val) or val.lower() == "s":
+        if val.lower() == "s":
             return None
 
         if val.isdigit():

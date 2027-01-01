@@ -16,6 +16,21 @@ from toolkit.utils import (
 )
 
 
+def _read_collection_name(default=None):
+    """Only a submitted blank line can accept an advertised default."""
+    hint = f"Enter for '{default}', " if default is not None else ""
+    while True:
+        name = read_line(f"Collection name ({hint}Esc to cancel): ")
+        if name is None:
+            return None
+        name = name.strip()
+        if name:
+            return name
+        if default is not None:
+            return default
+        print("Enter a collection name or press Esc to cancel.")
+
+
 def run_manual_mode(pause_fn):
     """Handles the manual movie entry mode."""
     clear_screen()
@@ -27,22 +42,17 @@ def run_manual_mode(pause_fn):
         + Fore.RESET
         + "\n"
     )
-    collection_name = read_line(
-        Fore.LIGHTBLACK_EX
-        + "Enter a name for your new collection (Esc to cancel): "
-        + Fore.RESET
-    )
+    collection_name = _read_collection_name()
     if collection_name is None:
         return None, None
-    collection_name = collection_name.strip()
 
     titles = []
-    print("\nEnter movie titles one per line. Leave a blank line to finish:")
+    print(
+        "\nEnter one title per line. Leave a blank line to finish or press Esc to cancel."
+    )
     while True:
         title = read_line("", allow_escape=True)
         if title is None:
-            print("Canceled.")
-            pause_fn()
             return None, None
         if not title.strip():
             break
@@ -71,12 +81,10 @@ def _handle_franchise_fallback():
         return None, None
     titles = franchises_data[choice]
 
-    collection_name = read_line(
-        "Enter a name for your new collection (Esc to cancel): "
-    )
+    collection_name = _read_collection_name()
     if collection_name is None:
         return None, None
-    return collection_name.strip(), titles
+    return collection_name, titles
 
 
 def _handle_franchise_tmdb(tmdb, pause_fn, skip_naming=False):
@@ -103,12 +111,10 @@ def _handle_franchise_tmdb(tmdb, pause_fn, skip_naming=False):
     if skip_naming:
         return choice, titles
 
-    collection_name = read_line(
-        "Enter a name for your new collection (Esc to cancel): "
-    )
+    collection_name = _read_collection_name()
     if collection_name is None:
         return None, None
-    return collection_name.strip(), titles
+    return collection_name, titles
 
 
 def run_franchise_mode(tmdb, pause_fn):
@@ -176,12 +182,10 @@ def _handle_tmdb_discovery(tmdb, pause_fn):
             pause_fn()
             return None, None, False, None
 
-    collection_name = read_line(
-        "Enter a name for your new collection (Esc to cancel): "
-    )
+    collection_name = _read_collection_name()
     if collection_name is None:
         return None, None, False, None
-    return collection_name.strip(), titles, False, None
+    return collection_name, titles, False, None
 
 
 def _handle_online_lists(pause_fn):
@@ -217,12 +221,10 @@ def _handle_online_lists(pause_fn):
         pause_fn()
         return None, None, False, None
 
-    collection_name = read_line(
-        f"Enter a name for your new collection (Default: {choice}): "
-    )
-    if not collection_name or not collection_name.strip():
-        collection_name = choice
-    return collection_name.strip(), titles, False, None
+    collection_name = _read_collection_name(default=choice)
+    if collection_name is None:
+        return None, None, False, None
+    return collection_name, titles, False, None
 
 
 def _handle_fallback_lists():
@@ -249,12 +251,10 @@ def _handle_fallback_lists():
         return None, None, False, None
     titles = studios_data.get(choice, [])
 
-    collection_name = read_line(
-        f"Enter a name for your new collection (Default: {choice}): "
-    )
-    if not collection_name or not collection_name.strip():
-        collection_name = choice
-    return collection_name.strip(), titles, False, None
+    collection_name = _read_collection_name(default=choice)
+    if collection_name is None:
+        return None, None, False, None
+    return collection_name, titles, False, None
 
 
 def run_studio_mode(tmdb, config, pause_fn):

@@ -99,7 +99,8 @@ def pick_plex_match(raw_title: str, results):
         print(f"{i}. {format_plex_item(item)}")
 
     idx = read_index_or_skip(
-        len(good_matches), "Pick a number + Enter, 's' to skip, or Esc to cancel: "
+        len(good_matches),
+        "Type a number or S to skip, then press Enter. Esc cancels the whole run: ",
     )
     if idx is None:
         return None
@@ -133,6 +134,8 @@ def _match_movies_in_plex(library, items):
                 if rating_key and rating_key not in seen_rating_keys:
                     seen_rating_keys.add(rating_key)
                     found_movies.append(chosen)
+            except UserAbort:
+                raise
             except Exception as e:
                 print(f"\nError searching for '{raw}': {e}")
                 not_found.append(raw)
@@ -179,9 +182,8 @@ def process_and_create_collection(
     else:
         try:
             found_movies, not_found = _match_movies_in_plex(library, items)
-        except UserAbort:
-            print("Canceled.")
-            pause_fn()
+        except (UserAbort, KeyboardInterrupt):
+            print("Cancelled. No collection changes made.")
             return
 
     print(f"\nFound {len(found_movies)} movies in Plex.")
@@ -189,10 +191,9 @@ def process_and_create_collection(
     if not_found:
         print(
             Fore.YELLOW
-            + f"\n{emojis.INFO} Missing {len(not_found)} movies from the list:"
+            + f"\n{emojis.INFO} Unmatched or skipped ({len(not_found)}):"
             + Fore.RESET
         )
-        # Show the missing movies in a grid
         print_grid(not_found, columns=2, padding=35)
 
     if not found_movies:
